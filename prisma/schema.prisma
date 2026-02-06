@@ -1,0 +1,279 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==============================================================
+// ADMIN & MULTI-TENANT MODELS
+// ==============================================================
+
+/// Represents a Cafe tenant in the platform
+model Cafe {
+  id                String            @id @default(cuid())
+  name              String
+  slug              String            @unique // Used for QR code URLs: cafe.com/{slug}
+  description       String?
+  email             String
+  phone             String?
+  website           String?
+  isActive          Boolean           @default(true)
+  subscriptionPlan  String            @default("free") // free, basic, pro, premium
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  // Branding & Customization
+  logoUrl           String?
+  heroImageUrl      String?
+  primaryColor      String            @default("#FF6B6B")
+  secondaryColor    String            @default("#4ECDC4")
+  fontFamily        String            @default("inter")
+  contactEmail      String?
+  contactPhone      String?
+  averageRating     Float             @default(0)
+
+  // Relations
+  owner             User              @relation("CafeOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  ownerId           String
+  menuCategories    MenuCategory[]    @relation("CafeMenuCategories")
+  menuItems         MenuItem[]        @relation("CafeMenuItems")
+  customers         Customer[]        @relation("CafeCustomers")
+  activities        CustomerActivity[]
+  promotions        Promotion[]
+  aiRequests        AIRequest[]
+  featureFlags      FeatureFlag[]
+
+  @@index([slug])
+  @@index([ownerId])
+}
+
+// ==============================================================
+// USER & AUTHENTICATION MODELS
+// ==============================================================
+
+/// Represents users: Admin (platform owner) and Cafe Owners
+model User {
+  id                String        @id // Clerk user ID
+  email             String        @unique
+  name              String?
+  role              UserRole      @default(CAFE_OWNER)
+  clerkId           String        @unique
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  // Relations
+  ownedCafes        Cafe[]        @relation("CafeOwner")
+
+  @@index([role])
+}
+
+enum UserRole {
+  ADMIN
+  CAFE_OWNER
+}
+
+// ==============================================================
+// MENU MODELS
+// ==============================================================
+
+/// Menu categories for a specific cafe (e.g., "Appetizers", "Main Course")
+model MenuCategory {
+  id                String        @id @default(cuid())
+  cafeId            String
+  name              String
+  description       String?
+  displayOrder      Int           @default(0)
+  isActive          Boolean       @default(true)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  // Relations
+  cafe              Cafe          @relation("CafeMenuCategories", fields: [cafeId], references: [id], onDelete: Cascade)
+  items             MenuItem[]
+
+  @@unique([cafeId, name])
+  @@index([cafeId])
+}
+
+/// Menu items (dishes) for a cafe
+model MenuItem {
+  id                String        @id @default(cuid())
+  cafeId            String
+  categoryId        String
+  name              String
+  description       String?
+  price             Float
+  imageUrl          String?
+  isVegetarian      Boolean       @default(false)
+  isVegan           Boolean       @default(false)
+  isSpicy           Boolean       @default(false)
+  isFeatured        Boolean       @default(false)
+  isTrending        Boolean       @default(false)
+  isSpecial         Boolean       @default(false)
+  popularity        Int           @default(0) // Number of orders/views
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  // Relations
+  cafe              Cafe          @relation("CafeMenuItems", fields: [cafeId], references: [id], onDelete: Cascade)
+  category          MenuCategory  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@index([cafeId])
+  @@index([categoryId])
+  @@index([isFeatured])
+  @@index([isTrending])
+}
+
+// ==============================================================
+// CUSTOMER MODELS (CAFE-SCOPED ONLY)
+// ==============================================================
+
+/// Represents customer interactions - NOT PERSONALLY IDENTIFIABLE
+/// Cafe owners can only see aggregated analytics, not PII
+model Customer {
+  id                String        @id @default(cuid())
+  cafeId            String
+  // NO PERSONAL IDENTIFIABLE INFORMATION - Only aggregated data
+  anonymousId       String        @unique // Tracked by device/session
+  lastVisitAt       DateTime      @updatedAt
+  totalVisits       Int           @default(1)
+  createdAt         DateTime      @default(now())
+
+  // Relations
+  cafe              Cafe          @relation("CafeCustomers", fields: [cafeId], references: [id], onDelete: Cascade)
+  activities        CustomerActivity[]
+
+  @@unique([cafeId, anonymousId])
+  @@index([cafeId])
+}
+
+/// Customer activity tracking for analytics (NO PII)
+model CustomerActivity {
+  id                String        @id @default(cuid())
+  cafeId            String
+  customerId        String
+  activityType      ActivityType  @default(VIEW)
+  itemId            String?       // MenuItem ID if applicable
+  itemName          String?
+  sessionDuration   Int           @default(0) // seconds
+  createdAt         DateTime      @default(now())
+
+  // Relations
+  cafe              Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+  customer          Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([cafeId])
+  @@index([customerId])
+  @@index([activityType])
+  @@index([createdAt])
+}
+
+enum ActivityType {
+  VIEW        // Viewed cafe
+  BROWSE      // Browsed menu
+  FILTER      // Used filters
+  ITEM_VIEW   // Viewed dish
+  CALL_WAITER // Called waiter
+}
+
+// ==============================================================
+// PROMOTIONS & MARKETING
+// ==============================================================
+
+/// Promotions and special offers
+model Promotion {
+  id                String        @id @default(cuid())
+  cafeId            String
+  title             String
+  description       String?
+  code              String?       @unique
+  discountType      DiscountType  @default(PERCENTAGE)
+  discountValue     Float
+  startDate         DateTime
+  endDate           DateTime
+  isActive          Boolean       @default(true)
+  appliedCount      Int           @default(0)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  // Relations
+  cafe              Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+
+  @@index([cafeId])
+  @@index([code])
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED_AMOUNT
+  BUY_ONE_GET_ONE
+  COMBO
+}
+
+// ==============================================================
+// AI INTEGRATION
+// ==============================================================
+
+/// Track AI API calls and usage for monitoring
+model AIRequest {
+  id                String        @id @default(cuid())
+  cafeId            String
+  requestType       AIRequestType
+  prompt            String
+  response          String?
+  tokens            Int           @default(0)
+  status            RequestStatus @default(PENDING)
+  error             String?
+  createdAt         DateTime      @default(now())
+
+  // Relations
+  cafe              Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+
+  @@index([cafeId])
+  @@index([requestType])
+  @@index([status])
+}
+
+enum AIRequestType {
+  GENERATE_MENU
+  ADD_MENU_ITEM
+  GENERATE_OFFERS
+  MARKETING_CAPTION
+  BANNER_IDEAS
+  BUSINESS_INSIGHTS
+  HOMEPAGE_TEXT
+  GENERAL_PROMPT
+}
+
+enum RequestStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  PROCESSING
+}
+
+// ==============================================================
+// FEATURE FLAGS
+// ==============================================================
+
+/// Feature flags for different subscription tiers
+model FeatureFlag {
+  id                String        @id @default(cuid())
+  cafeId            String
+  featureName       String
+  isEnabled         Boolean       @default(false)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  // Relations
+  cafe              Cafe          @relation(fields: [cafeId], references: [id], onDelete: Cascade)
+
+  @@unique([cafeId, featureName])
+  @@index([cafeId])
+}
